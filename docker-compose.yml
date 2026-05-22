@@ -1,0 +1,127 @@
+name: agent-mesh
+
+networks:
+  mesh:
+    driver: bridge
+
+volumes:
+  nats-data:
+  prom-data:
+  grafana-data:
+
+services:
+  # ─── Message bus ──────────────────────────────────────────────
+  nats:
+    image: nats:2.10-alpine
+    container_name: agent-mesh-nats
+    restart: unless-stopped
+    command:
+      - "-js"
+      - "-sd=/data"
+      - "-m=8222"
+    ports:
+      - "4222:4222"
+      - "8222:8222"
+    volumes:
+      - nats-data:/data
+    networks: [mesh]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8222/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # ─── Control plane ────────────────────────────────────────────
+  control-plane:
+    build: ./control-plane
+    container_name: agent-mesh-control
+    restart: unless-stopped
+    depends_on:
+      nats:
+        condition: service_healthy
+    ports:
+      - "8080:8080"   # REST + UI
+      - "9000:9000"   # gRPC
+    environment:
+      - NATS_URL=nats://nats:4222
+      - LOG_LEVEL=info
+      - OTLP_ENDPOINT=jaeger:4317
+    volumes:
+      - ./config.yaml:/etc/agent-mesh/config.yaml:ro
+      - ./examples/workflows:/workflows:ro
+    networks: [mesh]
+
+  # ─── Agents (each in isolation) ───────────────────────────────
+  agent-researcher:
+    build: ./agents/researcher
+    container_name: agent-researcher
+    restart: unless-stopped
+    depends_on: [nats]
+    environment:
+      - AGENT_NAME=researcher
+      - NATS_URL=nats://nats:4222
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+    networks: [mesh]
+
+  agent-coder:
+    build: ./agents/coder
+    container_name: agent-coder
+    restart: unless-stopped
+    depends_on: [nats]
+    environment:
+      - AGENT_NAME=coder
+      - NATS_URL=nats://nats:4222
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+    networks: [mesh]
+
+  agent-reviewer:
+    build: ./agents/reviewer
+    container_name: agent-reviewer
+    restart: unless-stopped
+    depends_on: [nats]
+    environment:
+      - AGENT_NAME=reviewer
+      - NATS_URL=nats://nats:4222
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+    networks: [mesh]
+
+  # ─── Observability ────────────────────────────────────────────
+  jaeger:
+    image: jaegertracing/all-in-one:1.62
+    container_name: agent-mesh-jaeger
+    restart: unless-stopped
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    ports:
+      - "16686:16686"   # UI
+      - "4317:4317"     # OTLP gRPC
+    networks: [mesh]
+
+  prometheus:
+    image: prom/prometheus:v2.55.0
+    container_name: agent-mesh-prom
+    restart: unless-stopped
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prom-data:/prometheus
+    ports:
+      - "9090:9090"
+    networks: [mesh]
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: agent-mesh-grafana
+    restart: unless-stopped
+    depends_on: [prometheus]
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin}
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./observability/grafana-dashboards:/etc/grafana/provisioning/dashboards:ro
+    ports:
+      - "3000:3000"
+    networks: [mesh]

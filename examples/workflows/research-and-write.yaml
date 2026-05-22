@@ -1,0 +1,36 @@
+name: research-and-write
+description: Research a topic and produce a polished technical blog post.
+
+steps:
+  - id: research
+    agent: researcher
+    timeout: 60s
+    input:
+      topic: "{{ .input.topic }}"
+      depth: 3
+      sources_min: 5
+
+  - id: draft
+    agent: writer
+    depends_on: [research]
+    input:
+      facts: "{{ .steps.research.output }}"
+      style: "technical-blog"
+      target_length: 1200
+
+  - id: review
+    agent: reviewer
+    depends_on: [draft]
+    input:
+      text: "{{ .steps.draft.output }}"
+      criteria: ["clarity", "accuracy", "tone"]
+
+  - id: refine
+    agent: writer
+    depends_on: [review]
+    input:
+      draft: "{{ .steps.draft.output }}"
+      feedback: "{{ .steps.review.output }}"
+      mode: "polish"
+
+output: "{{ .steps.refine.output }}"
